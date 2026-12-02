@@ -2,6 +2,7 @@
 import contextlib
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -249,11 +250,17 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
             slots.release()
 
     def accept():
+        logger = logging.getLogger(__name__)
         while not stopped.is_set():
             try:
                 connection = listener.accept()
-            except (OSError, EOFError):
+            except (OSError, EOFError) as exc:
+                if stopped.is_set():
+                    return
+                logger.warning('Codex Desktop metadata listener stopped: %s', exc)
                 return
+            # handle() already rejects a foreign peer on its own thread; keep
+            # the listener serving so one probe cannot disable metadata calls.
             if not slots.acquire(blocking=False):
                 connection.close()
                 continue

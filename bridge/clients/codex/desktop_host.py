@@ -557,6 +557,50 @@ class MetadataClient:
         self.client.close()
 
 
+def _accept_follower(stream, *, generation, token, sessions, verify, followers, followers_lock):
+    """Bind one accepted local connection to a follower, or reject it alone."""
+    if os.name == 'nt':
+        from bridge.platforms.windows import local_service
+        connection = stream
+        try:
+            local_service.require_peer(connection, server=True)
+            stream = local_service.byte_stream(connection, duplicate=True)
+        finally:
+            connection.close()
+    else:
+        stream, _ = stream
+    follower = _Follower(stream, 'desktop-runtime:' + generation, token, generation, sessions, verify)
+    with followers_lock:
+        followers.difference_update([item for item in followers if item.closed])
+        if len(followers) >= 8:
+            follower.close()
+            return None
+        followers.add(follower)
+    threading.Thread(target=follower.read, daemon=True).start()
+    return follower
+
+
+def _accept_loop(listener, *, stopped, generation, token, sessions, verify, followers, followers_lock):
+    logger = logging.getLogger(__name__)
+    while not stopped.is_set():
+        try:
+            stream = listener.accept()
+        except (OSError, EOFError, ValueError) as exc:
+            if stopped.is_set():
+                return
+            logger.warning('Codex native Desktop listener stopped: %s', exc)
+            return
+        # Rejection is per connection. A local peer that is not this gateway
+        # (an older helper, or a tool probing the endpoint) must not take the
+        # listener down with it: the App keeps the endpoint alive and would
+        # otherwise be left holding an unserved pipe.
+        try:
+            _accept_follower(stream, generation=generation, token=token, sessions=sessions,
+                             verify=verify, followers=followers, followers_lock=followers_lock)
+        except (OSError, EOFError, ValueError) as exc:
+            logger.warning('Codex native Desktop connection rejected: %s', exc)
+
+
 def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
     """The App-owned adapter is the sole native stdin holder on both platforms."""
     home = Path(config['home'])
@@ -682,29 +726,9 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
             stopped.set()
 
     def accept():
-        while not stopped.is_set():
-            try:
-                stream = listener.accept()
-                if os.name == 'nt':
-                    from bridge.platforms.windows import local_service
-                    connection = stream
-                    try:
-                        local_service.require_peer(connection, server=True)
-                        stream = local_service.byte_stream(connection, duplicate=True)
-                    finally:
-                        connection.close()
-                else:
-                    stream, _ = stream
-                follower = _Follower(stream, 'desktop-runtime:' + generation, token, generation, sessions, verify)
-                with followers_lock:
-                    followers.difference_update([item for item in followers if item.closed])
-                    if len(followers) >= 8:
-                        follower.close()
-                        continue
-                    followers.add(follower)
-                threading.Thread(target=follower.read, daemon=True).start()
-            except (OSError, EOFError, ValueError):
-                return
+        _accept_loop(listener, stopped=stopped, generation=generation, token=token,
+                     sessions=sessions, verify=verify, followers=followers,
+                     followers_lock=followers_lock)
 
     try:
         options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
