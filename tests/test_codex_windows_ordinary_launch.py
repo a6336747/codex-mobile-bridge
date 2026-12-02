@@ -78,6 +78,52 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
             self.assertEqual(call.call_args.args[0],[str(self.cli),'app-server','--new-feature'])
             share.assert_not_called()
 
+    def test_caller_outside_the_app_bundle_uses_the_recorded_runtime(self):
+        """Issue 284: computer-use and node_repl inherit CODEX_CLI_PATH."""
+        elsewhere = self.home/'node_repl/node_repl.exe'
+        elsewhere.parent.mkdir(parents=True);elsewhere.write_bytes(b'repl')
+        parent = {**self.parent, 'image':str(elsewhere)}
+        path = self.invoke()
+        with patch.object(windows, 'process_identity', side_effect=lambda pid:
+                self.dispatcher if pid in (os.getppid(),4) else parent), \
+             patch.object(codex_launch, 'selected_application', return_value=False), \
+             patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+             patch.object(windows.subprocess, 'call', return_value=0) as call, \
+             patch.object(windows, 'run') as share:
+            self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+            self.assertEqual(call.call_args.args[0], [str(self.cli), 'app-server'])
+            share.assert_not_called()
+
+    def test_caller_without_an_adjacent_cli_still_reaches_the_cache(self):
+        elsewhere = self.home/'plugin/plugin.exe'
+        elsewhere.parent.mkdir(parents=True);elsewhere.write_bytes(b'plugin')
+        parent = {**self.parent, 'image':str(elsewhere)}
+        local = self.home/'Local'
+        cached = local/'OpenAI/Codex/bin/current/codex.exe'
+        cached.parent.mkdir(parents=True);cached.write_bytes(b'cached')
+        path = self.invoke(record={**self.record, 'cli':str(local/'OpenAI/Codex/bin/gone/codex.exe')},
+                           environment={'LOCALAPPDATA':str(local)})
+        with patch.object(windows, 'process_identity', side_effect=lambda pid:
+                self.dispatcher if pid in (os.getppid(),4) else parent), \
+             patch.object(codex_launch, 'selected_application', return_value=False), \
+             patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+             patch.object(windows.subprocess, 'call', return_value=0) as call:
+            windows.ordinary_run(path, ['app-server'])
+            self.assertEqual(call.call_args.args[0], [str(cached.resolve()), 'app-server'])
+
+    def test_unresolvable_runtime_for_a_foreign_caller_is_an_error_not_a_silent_share(self):
+        elsewhere = self.home/'plugin/plugin.exe'
+        elsewhere.parent.mkdir(parents=True);elsewhere.write_bytes(b'plugin')
+        parent = {**self.parent, 'image':str(elsewhere)}
+        path = self.invoke(record={**self.record, 'cli':str(self.home/'missing/codex.exe')})
+        with patch.object(windows, 'process_identity', side_effect=lambda pid:
+                self.dispatcher if pid in (os.getppid(),4) else parent), \
+             patch.object(codex_launch, 'selected_application', return_value=False), \
+             patch.object(windows, 'run') as share:
+            with self.assertRaisesRegex(ValueError, '原生 Codex CLI 不可用'):
+                windows.ordinary_run(path, ['app-server'])
+            share.assert_not_called()
+
     def test_selected_app_uses_the_verified_dispatcher_chain(self):
         path = self.invoke()
         with patch.object(runtime, 'desktop_owner', return_value=(self.parent,None)), \

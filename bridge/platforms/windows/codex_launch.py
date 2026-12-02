@@ -92,6 +92,27 @@ def bundled_cli(application, relative=None):
     raise ValueError('调用 App 的原生 Codex CLI 不可用')
 
 
+def recorded_cli(record):
+    """The App's own CLI for callers outside the App bundle.
+
+    Only the App ships an adjacent resources/codex.exe. Tools such as the
+    computer-use runtime and node_repl inherit CODEX_CLI_PATH and invoke this
+    launcher from their own directories, where bundled_cli() cannot resolve
+    anything. Fall back to the CLI recorded at initialization, newest cached
+    runtime first, so the handshake keeps working for every caller.
+    """
+    from .discovery import cached_runtime_candidates
+    recorded = record.get('cli')
+    candidates = list(cached_runtime_candidates(recorded))
+    if recorded:
+        candidates.append(Path(recorded))
+    for path in candidates:
+        resolved = Path(path).resolve()
+        if resolved.is_file():
+            return str(resolved)
+    raise ValueError('调用 App 的原生 Codex CLI 不可用')
+
+
 def selected_application(application, record):
     application = Path(application).resolve()
     if os.path.normcase(str(application)) == record['application']:

@@ -84,8 +84,13 @@ def ordinary_run(configuration, arguments):
     if hashlib.sha256(helper.read_bytes()).hexdigest() != helper.parent.name:
         raise ValueError('普通启动分派器身份已变化')
     parent = process_identity(dispatcher['parent'])
-    cli = codex_launch.bundled_cli(parent['image'], record.get('cliRelative'))
     selected_app = codex_launch.selected_application(parent['image'], record)
+    if selected_app:
+        cli = codex_launch.bundled_cli(parent['image'], record.get('cliRelative'))
+    else:
+        # Other callers (computer-use, node_repl) inherit the global CLI
+        # override from their own directories; never require an App bundle.
+        cli = codex_launch.recorded_cli(record)
     if selected_app and record.get('cliRelative') is None:
         from bridge.platforms.windows.discovery import cached_runtime_candidates
         candidates=cached_runtime_candidates(record['cli'])

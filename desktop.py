@@ -3,7 +3,48 @@
 import argparse
 import json
 import os
+import subprocess
 import sys
+
+ACTIONS = ('management-stream', 'tailscale-setup', 'read-credentials', 'server-setup',
+           'connection-credentials', 'snapshot-stream', 'snapshot', 'save', 'start', 'stop', 'logs',
+           'test-notification', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry',
+           'devices', 'pairing', 'account', 'accounts', 'cli-access', 'harness', 'desktop-sessions',
+           'notification-watches', 'transfer-settings', 'network-adaptation', 'serve',
+           'update-preflight', 'update-prepare', 'update-backup', 'update-apply')
+PRIVATE = ('codex-desktop-launch', 'codex-desktop-runtime', 'zcode-pipe-host',
+           'local-service-host', 'antigravity-hook', '--terminal-child')
+# Subcommands of the App's own CLI. An allowlist, not "everything that is not
+# a gateway action": a removed action such as `shared-relay` must keep being
+# rejected by the gateway instead of silently starting an App session.
+CLI_COMMANDS = ('agents', 'exec', 'e', 'review', 'login', 'logout', 'mcp', 'plugin', 'app-server',
+                'remote-control', 'app', 'completion', 'update', 'doctor', 'sandbox', 'debug',
+                'apply', 'a', 'resume', 'queue', 'archive', 'delete', 'migrate-rollouts',
+                'migrate-nfs-db', 'unarchive', 'fork', 'cloud', 'exec-server', 'features', 'help')
+
+
+def passthrough_cli(arguments):
+    """Answer App CLI requests when the App is told this gateway is its CLI.
+
+    Launching the App from the gateway records the gateway itself in
+    CODEX_CLI_PATH. Tools that inherit that value (computer-use, node_repl)
+    then run `gateway.exe app-server` and get an argparse error. Forward the
+    App's real CLI subcommands to the recorded runtime, keeping stdin/stdout
+    untouched; every gateway action and every unknown word stays local.
+    """
+    if not arguments or arguments[0] not in CLI_COMMANDS:
+        return None
+    try:
+        from bridge.platforms.windows import codex_launch
+        from bridge.clients.codex.desktop_runtime import _read, directory
+        home = os.environ.get('CODEX_HOME') or os.path.join(os.environ.get('USERPROFILE', ''), '.codex')
+        record = _read(directory(home) / 'ordinary-launch.json')
+        cli = codex_launch.recorded_cli(record)
+    except Exception:
+        return None
+    return subprocess.call([cli, *arguments])
+
+
 if sys.argv[1:2] == ['codex-desktop-launch']:
     parser = argparse.ArgumentParser()
     parser.add_argument('--configuration', required=True)
@@ -59,6 +100,10 @@ if sys.argv[1:2] == ['antigravity-hook']:
     from bridge.clients.antigravity.hook_client import main as hook_main
     raise SystemExit(hook_main(sys.argv[2:]))
 
+_forwarded = passthrough_cli(sys.argv[1:])
+if _forwarded is not None:
+    raise SystemExit(_forwarded)
+
 from bridge.app.desktop import Desktop
 
 
@@ -66,7 +111,7 @@ def main():
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stdin.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['management-stream', 'tailscale-setup', 'read-credentials', 'server-setup', 'connection-credentials', 'snapshot-stream', 'snapshot', 'save', 'start', 'stop', 'logs', 'test-notification', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts', 'cli-access', 'harness', 'desktop-sessions', 'notification-watches', 'transfer-settings', 'network-adaptation', 'serve', 'update-preflight', 'update-prepare', 'update-backup', 'update-apply'])
+    parser.add_argument('action', choices=list(ACTIONS))
     parser.add_argument('--data-dir', required=True)
     parser.add_argument('--plan')
     parser.add_argument('--connection-secrets-stdin', action='store_true')

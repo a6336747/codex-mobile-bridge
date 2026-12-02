@@ -62,6 +62,28 @@ class CodexLauncher {
         }
     }
 
+    // The App's downloaded native runtimes, newest first. Duplicates the
+    // Python cache policy on purpose: the launcher must keep working when the
+    // gateway or its private config is gone.
+    static IEnumerable<string> Downloaded(string recorded) {
+        var local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        if (String.IsNullOrEmpty(local)) return new string[0];
+        string root = Path.Combine(local, @"OpenAI\Codex\bin");
+        var found = new List<string>();
+        try {
+            var ordered = new DirectoryInfo(root).GetDirectories()
+                .OrderByDescending(item => item.LastWriteTimeUtc).Select(item => item.FullName);
+            foreach (string folder in ordered) {
+                if (recorded != null && String.Equals(Path.GetFullPath(folder), Path.GetDirectoryName(Path.GetFullPath(recorded)),
+                                                      StringComparison.OrdinalIgnoreCase)) continue;
+                string candidate = Path.Combine(folder, "codex.exe");
+                if (File.Exists(candidate)) found.Add(candidate);
+            }
+        } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        if (recorded != null && File.Exists(recorded)) found.Add(recorded);
+        return found;
+    }
+
     static Dictionary<string, object> Configuration(string root) {
         try {
             string path = Path.Combine(root, "ordinary-launch.json");
@@ -95,6 +117,13 @@ class CodexLauncher {
                     if (File.Exists(native) && !String.Equals(native, own, StringComparison.OrdinalIgnoreCase))
                         return Run(native, args);
                 }
+            }
+            // The App's downloaded runtimes are the last resort for inherited
+            // callers (computer-use, node_repl) that sit outside the App bundle.
+            string recorded = record != null && record.ContainsKey("cli") ? record["cli"] as string : null;
+            foreach (string native in Downloaded(recorded)) {
+                if (File.Exists(native) && !String.Equals(native, own, StringComparison.OrdinalIgnoreCase))
+                    return Run(native, args);
             }
             throw new IOException("Codex bundled executable is unavailable");
         } catch (Exception error) {
